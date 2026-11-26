@@ -80,6 +80,7 @@ th{color:var(--muted);font-weight:500}
     <span class="pill" id="pill-auto">自动解题 --</span>
     <span class="pill" id="pill-delay">间隔 --</span>
     <span class="pill" id="pill-age">事件 --</span>
+    <span class="pill" id="pill-notify" role="button" tabindex="0" title="桌面通知">通知未开</span>
     <button id="btn-settings">设置</button>
   </div>
 </header>
@@ -87,6 +88,7 @@ th{color:var(--muted);font-weight:500}
   <div id="rollcall-banner" class="rollcall-banner" hidden>
     <b>⚠️ 随机点名点中了你</b>
     <span class="grow" id="rollcall-text"></span>
+    <button id="notify-inline" hidden onclick="requestNotify()">开启桌面通知</button>
     <button onclick="ackRollcall()">知道了</button>
   </div>
   <div class="stats">
@@ -124,10 +126,26 @@ th{color:var(--muted);font-weight:500}
   <div class="modal-card wide">
     <h2>设置</h2>
     <p class="muted" id="settings-reason" hidden style="color:#b45309;font-weight:600"></p>
-    <label for="apikey">DeepSeek API Key</label>
+    <label for="apikey">AI API Key</label>
     <input id="apikey" type="password" autocomplete="off" placeholder="sk-...">
     <p class="muted" id="apikey-hint">未配置</p>
-    <div class="row"><button class="primary" id="save-key">保存 API Key</button><button id="clear-key">清除</button></div>
+    <label for="api-base">API 端点（可选）</label>
+    <input id="api-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com">
+    <p class="muted">OpenAI 兼容接口，填服务根地址即可，程序自动补 <code>/chat/completions</code>；留空用默认。</p>
+    <label for="model-name">模型名（可选）</label>
+    <input id="model-name" list="model-list" autocomplete="off" spellcheck="false" placeholder="deepseek-flash">
+    <datalist id="model-list"><option value="deepseek-flash"></option><option value="deepseek-chat"></option><option value="deepseek-reasoner"></option></datalist>
+    <label for="effort-select">推理强度（可选）</label>
+    <select id="effort-select">
+      <option value="">默认（DeepSeek 官方为 high，其他端点由服务商决定）</option>
+      <option value="low">low · 快、token 少</option>
+      <option value="medium">medium · 折中</option>
+      <option value="high">high · 慢但更稳</option>
+    </select>
+    <p class="muted" id="effort-hint"></p>
+    <p class="muted">强度越高越慢：实测 `low/medium` 数秒、`high` 可能要 40–60 秒；解题总时长上限是 120 秒。</p>
+    <div class="row"><button class="primary" id="save-ai">保存 AI 设置</button><button id="test-api">测试 API</button><button id="clear-key">清除 Key</button></div>
+    <p class="muted" id="ai-test-hint"></p>
     <hr>
     <label for="lesson-select">正在上课的课堂</label>
     <select id="lesson-select"><option value="">加载中…</option></select>
@@ -138,8 +156,8 @@ th{color:var(--muted);font-weight:500}
     <p class="muted">清空题目、答案、提交/解题记录、弹幕和点名记录；登录状态与 API Key 保留。</p>
     <hr>
     <label>提醒方式</label>
-    <p class="muted">点名只提醒，不会自动做任何操作。开启桌面通知后，点中你时即使切到其他标签页也能看到提醒。</p>
-    <div class="row"><button id="notify-btn">开启桌面通知</button><button id="test-alert">测试提醒</button><button onclick="closeSettings()">关闭</button></div>
+    <p class="muted">点名只提醒，不会自动做任何操作。桌面通知需要浏览器授权：第一次点击页面时会自动请求；被拒绝后要在地址栏的站点设置里重新允许，再刷新页面。</p>
+    <div class="row"><button id="notify-btn">请求桌面通知权限</button><button id="test-alert">测试提醒</button><button onclick="closeSettings()">关闭</button></div>
     <p class="muted" id="notify-hint"></p>
   </div>
 </div>
@@ -202,10 +220,54 @@ function beep(){
     o.stop(audioCtx.currentTime+0.55);
   }catch(e){}
 }
+/* ---- 桌面通知权限：浏览器不授权时 new Notification() 会静默失败 ---- */
+function notifyPerm(){ return ('Notification' in window)?Notification.permission:'unsupported'; }
+function notifyHintText(p){
+  return p==='granted'?'桌面通知已开启'
+    :p==='denied'?'桌面通知被浏览器拒绝：请点地址栏左侧的站点设置，把「通知」改为允许，然后刷新页面'
+    :p==='unsupported'?'当前浏览器不支持桌面通知'
+    :'桌面通知尚未授权：点「请求桌面通知权限」（也可以在页面任意处点一下触发）。';
+}
+function setNotifyHint(txt){ var el=document.getElementById('notify-hint'); if(el) el.textContent=txt; }
+function renderNotifyPill(){
+  var el=document.getElementById('pill-notify'); if(!el) return;
+  var p=notifyPerm();
+  el.textContent=p==='granted'?'通知已开':p==='denied'?'通知被拒':p==='unsupported'?'无通知支持':'通知未开';
+  el.className='pill '+(p==='granted'?'ok':p==='denied'?'bad':'');
+  el.title=notifyHintText(p);
+}
+function updateNotifyInline(){
+  var b=document.getElementById('notify-inline'); if(!b) return;
+  b.hidden=notifyPerm()!=='default';
+}
+async function requestNotify(){
+  initAudio();
+  if(!('Notification' in window)){ setNotifyHint('当前浏览器不支持桌面通知'); renderNotifyPill(); return 'unsupported'; }
+  var p;
+  try{ p=await Notification.requestPermission(); }
+  catch(e){ p=notifyPerm(); }
+  renderNotifyPill(); setNotifyHint(notifyHintText(p)); updateNotifyInline();
+  if(p==='granted'){ try{ new Notification('雨课堂助手',{body:'桌面通知已开启：点名点中你时会弹出提醒'}); }catch(e){} }
+  return p;
+}
+// requestPermission 在 Firefox/Safari 必须由用户手势触发：第一次点页面时请求一次
+function bindNotifyGesture(){
+  var fired=false;
+  var once=function(){
+    if(fired) return; fired=true;
+    document.removeEventListener('pointerdown',once,true);
+    initAudio();
+    if(notifyPerm()==='default') requestNotify();
+  };
+  document.addEventListener('pointerdown',once,true);
+}
+
 function notifyRollcall(st){
   if(!st || st.hit===false) return;
-  if(Notification && Notification.permission==='granted'){
+  if(notifyPerm()==='granted'){
     try{ new Notification('雨课堂点名：点中了你', {body:(st.title||'随机点名')+' '+(st.picked||''), tag:'yuketang-rollcall'}); }catch(e){}
+  } else {
+    updateNotifyInline();
   }
   beep();
 }
@@ -214,6 +276,7 @@ function showBanner(st){
   var b=document.getElementById('rollcall-banner');
   document.getElementById('rollcall-text').textContent=(st.title||'随机点名')+(st.picked?(' · '+st.picked):'')+' · '+hhmm(st.ts);
   b.hidden=false;
+  updateNotifyInline();
   document.title='⚠️ 点名点中你 · 雨课堂助手';
 }
 function hideBanner(){ document.getElementById('rollcall-banner').hidden=true; document.title='雨课堂 · 课堂助手'; }
@@ -293,7 +356,12 @@ async function loadStatus(){
   document.getElementById('c-failed').textContent=c.failed||0;
   if(s.lesson&&s.lesson.lessonId) document.getElementById('lesson').textContent=(s.lesson.lessonName||'lesson '+s.lesson.lessonId)+' · '+String(s.lesson.lessonId).slice(-6)+(ended?'（已结束）':'');
   else document.getElementById('lesson').textContent='未选择课堂';
-  if(s.settings) document.getElementById('apikey-hint').textContent=s.settings.apiKeySet?('已配置：'+s.settings.apiKeyMasked+' · 模型 '+s.settings.model):'未配置（AI 解题会失败）';
+  if(s.settings){
+    var sh=s.settings;
+    var defaultBase='https://api.deepseek.com';
+    document.getElementById('apikey-hint').textContent=(sh.apiKeySet?('已配置：'+sh.apiKeyMasked):'未配置（AI 解题会失败）')
+      +' · 模型 '+sh.model+(sh.effort?(' · 强度 '+sh.effort):'')+(sh.apiBase&&sh.apiBase!==defaultBase?(' · 端点 '+sh.apiBase):'');
+  }
   renderSubs(s.submissions||[]);
   renderSolver(s.solver||[]);
   if(s.login && s.login.ok && !initialDataLoaded){
@@ -510,17 +578,58 @@ function openSettings(reason){
   var box=document.getElementById('settings-reason');
   var msg={ended:'当前课堂已结束，课堂轮询与自动重连已停止。请选择新的课堂。',lesson:'尚未选择课堂，请选择正在上课的课堂。',key:'尚未配置 DeepSeek API Key，AI 解题会失败。'}[reason]||'';
   box.hidden=!msg; box.textContent=msg;
-  loadLessons();
+  loadLessons(); loadAiSettings();
+  renderNotifyPill(); setNotifyHint(notifyHintText(notifyPerm())); updateNotifyInline();
   setTimeout(function(){ var el=document.getElementById(reason==='key'?'apikey':'lesson-select'); if(el) el.focus(); },80);
+}
+async function loadAiSettings(){
+  try{
+    var r=await api('/settings');
+    var base=document.getElementById('api-base'), model=document.getElementById('model-name'), effort=document.getElementById('effort-select');
+    if(base) base.value=(r&&r.apiBase)||'';
+    if(model) model.value=(r&&r.model)||'';
+    if(effort) effort.value=(r&&r.effort)||'';
+    document.getElementById('effort-hint').textContent='当前生效：'+((r&&r.effortEffective)?r.effortEffective:'由服务商默认');
+    document.getElementById('apikey-hint').textContent=(r&&r.apiKeySet)?('已配置：'+r.apiKeyMasked+' · 模型 '+r.model+' · 端点 '+r.apiBase):'未配置（AI 解题会失败）';
+  }catch(e){}
 }
 function closeSettings(){ settingsModal.hidden=true; }
 document.getElementById('btn-settings').addEventListener('click',function(){ openSettings(); });
-document.getElementById('save-key').addEventListener('click',async function(){
-  var v=document.getElementById('apikey').value.trim();
-  if(!v){ document.getElementById('apikey-hint').textContent='请输入 Key'; return; }
-  var r=await api('/settings/api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:v})});
-  if(r&&r.ok){ document.getElementById('apikey').value=''; document.getElementById('apikey-hint').textContent='已保存：'+r.apiKeyMasked; initAudio(); }
-  else document.getElementById('apikey-hint').textContent='保存失败: '+JSON.stringify(r).slice(0,120);
+document.getElementById('save-ai').addEventListener('click',async function(){
+  var hint=document.getElementById('ai-test-hint');
+  var key=document.getElementById('apikey').value.trim();
+  var payload={
+    apiBase:document.getElementById('api-base').value.trim(),
+    model:document.getElementById('model-name').value.trim(),
+    effort:document.getElementById('effort-select').value
+  };
+  if(key) payload.apiKey=key;
+  this.disabled=true;
+  var r=await api('/settings/ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  this.disabled=false;
+  if(r&&r.ok){
+    document.getElementById('apikey').value='';
+    document.getElementById('apikey-hint').textContent=(r.apiKeySet?('已配置：'+r.apiKeyMasked):'未配置')+' · 模型 '+r.model+' · 端点 '+r.apiBase;
+    hint.textContent='已保存 · 模型 '+r.model+' · 端点 '+r.apiBase;
+    loadStatus();
+  } else hint.textContent='保存失败：'+((r&&r.error)||JSON.stringify(r)).slice(0,200);
+});
+document.getElementById('test-api').addEventListener('click',async function(){
+  var hint=document.getElementById('ai-test-hint');
+  var payload={
+    apiBase:document.getElementById('api-base').value.trim()||undefined,
+    model:document.getElementById('model-name').value.trim()||undefined,
+    effort:document.getElementById('effort-select').value||undefined
+  };
+  var key=document.getElementById('apikey').value.trim();
+  if(key) payload.apiKey=key;
+  this.disabled=true; hint.textContent='正在请求模型…';
+  try{
+    var r=await api('/settings/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(r&&r.ok) hint.textContent='✓ 成功 · '+(r.ms/1000).toFixed(2)+'s · 模型 '+r.model+' · 强度 '+(r.effort||'默认')+' · 端点 '+r.endpoint+' · 回复「'+r.reply+'」';
+    else hint.textContent='✗ 失败 · '+((r&&r.error)||JSON.stringify(r)).slice(0,300);
+  }catch(e){ hint.textContent='✗ 失败 · '+e.message; }
+  this.disabled=false;
 });
 document.getElementById('clear-key').addEventListener('click',async function(){
   var r=await api('/settings/api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:''})});
@@ -614,21 +723,21 @@ document.getElementById('clear-history').addEventListener('click',async function
   if(c&&c.ok){ hint.textContent='已清空当前课堂历史数据'; clearLocalHistoryUI(); }
   else hint.textContent='清空失败: '+JSON.stringify(c||{}).slice(0,160);
 });
-document.getElementById('notify-btn').addEventListener('click',async function(){
+document.getElementById('notify-btn').addEventListener('click',function(){ requestNotify(); });
+document.getElementById('pill-notify').addEventListener('click',function(){ requestNotify(); });
+document.getElementById('pill-notify').addEventListener('keydown',function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); requestNotify(); } });
+document.getElementById('test-alert').addEventListener('click',async function(){
   initAudio();
-  if(!('Notification' in window)){ document.getElementById('notify-hint').textContent='当前浏览器不支持桌面通知'; return; }
-  var p=await Notification.requestPermission();
-  document.getElementById('notify-hint').textContent='桌面通知：'+(p==='granted'?'已开启':p==='denied'?'已拒绝':'未授权');
-  if(p==='granted'){ try{ new Notification('雨课堂助手',{body:'点名提醒已开启'}); }catch(e){} }
-});
-document.getElementById('test-alert').addEventListener('click',function(){
-  initAudio(); beep();
+  if(notifyPerm()==='default') await requestNotify();
+  beep();
   var st={title:'测试：随机点名',picked:'（这是测试提醒）',ts:Date.now(),hit:true};
   showBanner(st);
-  if(Notification && Notification.permission==='granted'){ try{ new Notification('雨课堂点名：点中了你',{body:st.title+' '+st.picked,tag:'yuketang-test'}); }catch(e){} }
+  if(notifyPerm()==='granted'){ try{ new Notification('雨课堂点名：点中了你',{body:st.title+' '+st.picked,tag:'yuketang-test'}); }catch(e){} }
+  setNotifyHint(notifyHintText(notifyPerm()));
 });
 
 document.addEventListener('visibilitychange',function(){ if(!document.hidden){ loadStatus(); } });
+renderNotifyPill(); bindNotifyGesture();
 loadStatus();
 setInterval(function(){ if(!modal.hidden) pollLogin(); },2500);
 </script>

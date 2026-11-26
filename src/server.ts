@@ -5,6 +5,7 @@ import { checkin, api, fetchLessons } from './lessonClient.ts';
 import { abortAllSolves, beginSolve, solveWithRetry, SolveAbortedError } from './solveRun.ts';
 import { clearHistoryFiles, newClearRequest, readClearDone, removeClearRequest, writeClearDone, writeClearRequest, type ClearMode } from './history.ts';
 import { statusPayload, logsPayload, startLogin, loginStatus, qrFile, checkLogin } from './monitor.ts';
+import { getApiBase, getModel, normalizeEffort, resolveEffort, testApi } from './solver.ts';
 
 const stateFile = STATE + '/state.json';
 const answersFile = STATE + '/answers.json';
@@ -227,7 +228,61 @@ const srv = http.createServer(async (req: http.IncomingMessage, res: http.Server
     if (u.pathname === '/logs') { const n = Math.min(300, Number(u.searchParams.get('n')) || 60); return json(res, 200, logsPayload(n)); }
     if (u.pathname === '/settings') {
       const s = getSettings();
-      return json(res, 200, { apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey), model: s.model || process.env.DS_MODEL || 'deepseek-flash', lesson: getSelectedLesson() });
+      return json(res, 200, {
+        apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey),
+        apiBase: getApiBase(), model: getModel(),
+        effort: normalizeEffort(s.effort), effortEffective: resolveEffort(getApiBase()),
+        apiBaseSet: !!s.apiBase, modelSet: !!s.model, effortSet: !!normalizeEffort(s.effort),
+        lesson: getSelectedLesson()
+      });
+    }
+    if (u.pathname === '/settings/ai' && req.method === 'POST') {
+      let body = ''; for await (const c of req) body += c;
+      const o = JSON.parse(body || '{}');
+      const patch: Record<string, any> = {};
+      if (o.apiKey !== undefined) {
+        const key = String(o.apiKey || '').trim();
+        if (key && key.length < 10) return json(res, 400, { error: 'API Key 长度异常' });
+        patch.apiKey = key;
+      }
+      if (o.apiBase !== undefined) {
+        const base = String(o.apiBase || '').trim();
+        if (base) {
+          let uu: URL;
+          try { uu = new URL(base); } catch { return json(res, 400, { error: 'API 端点不是合法 URL' }); }
+          if (!/^https?:$/.test(uu.protocol)) return json(res, 400, { error: 'API 端点必须是 http:// 或 https://' });
+          if (base.length > 300) return json(res, 400, { error: 'API 端点过长' });
+        }
+        patch.apiBase = base;
+      }
+      if (o.model !== undefined) {
+        const model = String(o.model || '').trim();
+        if (model.length > 120 || /\s/.test(model)) return json(res, 400, { error: '模型名不合法（不能含空白，最长 120 字符）' });
+        patch.model = model;
+      }
+      if (o.effort !== undefined) {
+        const raw = String(o.effort || '').trim().toLowerCase();
+        if (raw && !['low', 'medium', 'high'].includes(raw)) return json(res, 400, { error: '推理强度只能是 low / medium / high，或留空跟随默认' });
+        patch.effort = raw;
+      }
+      if (!Object.keys(patch).length) return json(res, 400, { error: '没有要保存的字段' });
+      const s = saveSettings(patch);
+      return json(res, 200, {
+        ok: true,
+        apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey),
+        apiBase: getApiBase(), model: getModel(), effort: normalizeEffort(s.effort), effortEffective: resolveEffort(getApiBase())
+      });
+    }
+    if (u.pathname === '/settings/test' && req.method === 'POST') {
+      let body = ''; for await (const c of req) body += c;
+      const o = JSON.parse(body || '{}');
+      const out = await testApi({
+        apiKey: o.apiKey === undefined ? undefined : String(o.apiKey),
+        apiBase: o.apiBase === undefined ? undefined : String(o.apiBase),
+        model: o.model === undefined ? undefined : String(o.model),
+        effort: o.effort === undefined ? undefined : String(o.effort)
+      });
+      return json(res, 200, out);
     }
     if (u.pathname === '/settings/api-key' && req.method === 'POST') {
       let body = ''; for await (const c of req) body += c;

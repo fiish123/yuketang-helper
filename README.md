@@ -89,7 +89,9 @@ $env:OPEN=0; pnpm start    # Windows PowerShell
    - 也可以先运行 `pnpm login`，二维码在 `state/login_qr.png`。
 
 3. 点右上角「设置」：
-   - 填 DeepSeek API Key，保存到 `state/settings.json`（权限 0600；也可用环境变量 `DEEPSEEK_API_KEY`）。
+   - 填 AI API Key，保存到 `state/settings.json`（权限 0600；也可用环境变量 `DEEPSEEK_API_KEY`）。
+   - 可选：填「API 端点」和「模型名」接入自己的 OpenAI 兼容服务（默认 `https://api.deepseek.com` + `deepseek-flash`）。端点填服务根地址即可，程序自动补 `/chat/completions`；点「测试 API」会发一条纯文本短请求，验证 Key、模型名和连通性。
+   - 可选：选「推理强度」`low / medium / high`，留空为默认——DeepSeek 官方端点默认 `high`（并开启 `thinking`），其他 OpenAI 兼容端点默认不发送该字段，由服务商决定。
    - 点「刷新列表」，选择正在上课的课堂，再点「切换到该课堂」。
    - 如果还没有选择课堂或还没有配置 Key，页面会自动打开一次设置并提示原因。
 
@@ -228,16 +230,24 @@ curl -s -X POST http://127.0.0.1:8799/answer -H 'Content-Type: application/json'
 
 ## 点名监控（只提醒）
 
-学生端没有可直接调用的点名 API；点名由教师端触发，预期通过课堂事件 `code=RANDOM_PICK`（JS 里的 `radomrollcall`）或 WS 帧下发。当前实现是启发式：
+已用真实课堂帧验证：教师端随机点名以 WS `op=callpaused` 下发，帧内 `event.code=RANDOM_PICK`，`event.replace` 是被点中的姓名和学号，`dt` 为毫秒时间戳。识别规则仍兼容其它形态：
 
 - 递归识别 `code==='RANDOM_PICK'`、`op` 匹配 `rollcall|roll_call|random.?pick|random.?call|dianming`、或 `type==='event'` 且 title 含「点名」。
 - 收集帧内字符串，包含自己的姓名（≥2 字）或 userId/identityId 即判定 `hit`。
-- 命中时：写 `state/rollcall.jsonl` 与 `state/rollcall_status.json`，WebUI 红色横幅 + 双音提示 + 可选桌面通知；终端响铃。
+- 命中/未命中都写 `state/rollcall.jsonl`（含原始帧 `raw`，便于事后核对）与 `state/rollcall_status.json`；命中时 WebUI 红色横幅 + 双音提示 + 桌面通知，终端响铃。
+- 桌面通知需要浏览器授权：WebUI 会在你第一次点击页面时自动请求一次（Firefox/Safari 必须由用户手势触发），也可以点顶部「通知未开」胶囊或设置里的「请求桌面通知权限」。如果已被拒绝，浏览器不会再弹，需要到地址栏的站点设置里把「通知」改回允许并刷新页面。
 - 只提醒，不自动签到、不自动应答、不提交任何内容。
 - 点「知道了」写入 `state/rollcall_ack.json`，刷新页面不会重复弹旧提醒。
 - `ROLLCALL=0` 关闭。
 
-注意：抓包期间没有真实点名，帧格式尚未实测；如果老师端实际字段不同，需要根据真实帧补充识别规则（先看 `state/rollcall.jsonl` 是否有记录）。
+真实帧样例（2026-11-26 19:40:36，课堂 `1827490248562136448`，来源 `state/rollcall_status.json` 的 `last.raw`）：
+
+```json
+{"op":"callpaused","msgid":1234,"lessonid":"1827490248562136448","uid":57506435,"name":"韩林洋",
+ "sid":"2025215159","dt":1795693236384,
+ "event":{"type":"event","title":"随机点名选中：韩林洋 2025215159","code":"RANDOM_PICK",
+          "replace":["韩林洋","2025215159"],"show":true,"dt":1795693236384}}
+```
 
 ## 环境变量
 
@@ -249,7 +259,9 @@ curl -s -X POST http://127.0.0.1:8799/answer -H 'Content-Type: application/json'
 | `STATE_DIR` | `./state` | 状态目录 |
 | `COOKIE_FILE` | `./state/cookies.json` | 登录 cookie |
 | `DEEPSEEK_API_KEY` | 空 | 视觉解题 Key |
+| `DS_API_BASE` | `https://api.deepseek.com` | 视觉解题 API 端点，服务根地址自动补 `/chat/completions` |
 | `DS_MODEL` | `deepseek-flash` | 模型 |
+| `DS_EFFORT` | 空 | 推理强度 `low/medium/high`；空=DeepSeek 官方用 `high`，其他端点不发送 |
 | `AUTO` | `1` | 0=只记录不提交 |
 | `AUTO_SOLVE` | `1` | 0=不自动解题 |
 | `MIN_DELAY_MS` | `40000` | 推送后最小提交间隔 |
@@ -265,6 +277,7 @@ curl -s -X POST http://127.0.0.1:8799/answer -H 'Content-Type: application/json'
 | `DANMU_MAX_PEAK_MS` | `120000` | 高峰最长持续时间 |
 | `DANMU_MAX_LEN` | `50` | 发送文本上限 |
 | `ROLLCALL` | `1` | 点名监控开关 |
+| `END_CHECK_MS` | `60000` | 定时 checkin 探测下课的间隔（WS 不主动断开时的兜底） |
 
 ## 目录
 
