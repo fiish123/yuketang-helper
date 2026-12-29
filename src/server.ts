@@ -5,6 +5,7 @@ import { checkin, api, fetchLessons } from './lessonClient.ts';
 import { abortAllSolves, beginSolve, solveWithRetry, SolveAbortedError } from './solveRun.ts';
 import { clearHistoryFiles, newClearRequest, readClearDone, removeClearRequest, writeClearDone, writeClearRequest, type ClearMode } from './history.ts';
 import { statusPayload, logsPayload, startLogin, loginStatus, qrFile, checkLogin } from './monitor.ts';
+import { getApiBase, getModel, normalizeEffort, resolveEffort, testApi } from './solver.ts';
 
 const stateFile = STATE + '/state.json';
 const answersFile = STATE + '/answers.json';
@@ -227,13 +228,46 @@ const srv = http.createServer(async (req: http.IncomingMessage, res: http.Server
     if (u.pathname === '/logs') { const n = Math.min(300, Number(u.searchParams.get('n')) || 60); return json(res, 200, logsPayload(n)); }
     if (u.pathname === '/settings') {
       const s = getSettings();
-      return json(res, 200, { apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey), model: s.model || process.env.DS_MODEL || 'deepseek-flash', lesson: getSelectedLesson() });
+      return json(res, 200, {
+        apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey),
+        apiBase: getApiBase(), model: getModel(),
+        effort: normalizeEffort(s.effort), effortEffective: resolveEffort(getApiBase()),
+        apiBaseSet: !!s.apiBase, modelSet: !!s.model, effortSet: !!normalizeEffort(s.effort),
+        lesson: getSelectedLesson()
+      });
+    }
+    if (u.pathname === '/settings/ai' && req.method === 'POST') {
+      let body = ''; for await (const c of req) body += c;
+      const o = JSON.parse(body || '{}');
+      const patch: Record<string, any> = {};
+      // 保存时只做去空白，不校验格式/长度：真正的可用性交给「测试 API」和实际调用反馈
+      if (o.apiKey !== undefined) patch.apiKey = String(o.apiKey || '').trim();
+      if (o.apiBase !== undefined) patch.apiBase = String(o.apiBase || '').trim();
+      if (o.model !== undefined) patch.model = String(o.model || '').trim();
+      if (o.effort !== undefined) patch.effort = String(o.effort || '').trim().toLowerCase();
+      if (!Object.keys(patch).length) return json(res, 400, { error: '没有要保存的字段' });
+      const s = saveSettings(patch);
+      return json(res, 200, {
+        ok: true,
+        apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey),
+        apiBase: getApiBase(), model: getModel(), effort: normalizeEffort(s.effort), effortEffective: resolveEffort(getApiBase())
+      });
+    }
+    if (u.pathname === '/settings/test' && req.method === 'POST') {
+      let body = ''; for await (const c of req) body += c;
+      const o = JSON.parse(body || '{}');
+      const out = await testApi({
+        apiKey: o.apiKey === undefined ? undefined : String(o.apiKey),
+        apiBase: o.apiBase === undefined ? undefined : String(o.apiBase),
+        model: o.model === undefined ? undefined : String(o.model),
+        effort: o.effort === undefined ? undefined : String(o.effort)
+      });
+      return json(res, 200, out);
     }
     if (u.pathname === '/settings/api-key' && req.method === 'POST') {
       let body = ''; for await (const c of req) body += c;
       const o = JSON.parse(body || '{}');
       const key = String(o.apiKey || '').trim();
-      if (key && key.length < 10) return json(res, 400, { error: 'API Key 长度异常' });
       saveSettings({ apiKey: key });
       const s = getSettings();
       return json(res, 200, { ok: true, apiKeySet: !!s.apiKey, apiKeyMasked: maskKey(s.apiKey) });

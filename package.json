@@ -15,7 +15,7 @@
     "watcher": "node src/watcher.ts",
     "login": "node src/login.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/danmaku.test.ts tests/rollcall.test.ts tests/solveRun.test.ts tests/history.test.ts",
+    "test": "node --test tests/danmaku.test.ts tests/rollcall.test.ts tests/solveRun.test.ts tests/history.test.ts tests/solver.test.ts",
     "test:danmaku": "node tests/danmaku.test.ts"
   },
   "dependencies": {

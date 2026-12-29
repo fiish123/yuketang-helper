@@ -1,6 +1,7 @@
 // 登录状态、watcher 状态、日志、二维码登录会话
 import fs from 'node:fs';
 import { BASE, COOKIE_FILE, STATE, getSelectedLesson, getSettings, maskKey } from './config.ts';
+import { getApiBase, getModel, normalizeEffort, resolveEffort } from './solver.ts';
 import QRCode from 'qrcode';
 
 const QR_FILE = STATE + '/login_qr.png';
@@ -156,7 +157,7 @@ export async function statusPayload(): Promise<any> {
     session: sess,
     counts,
     config: { minDelayMs: MIN_DELAY_MS, autoSolve: process.env.AUTO_SOLVE !== '0', auto: process.env.AUTO !== '0' },
-    settings: { apiKeySet: !!settings.apiKey, apiKeyMasked: maskKey(settings.apiKey), model: settings.model || process.env.DS_MODEL || 'deepseek-flash' },
+    settings: { apiKeySet: !!settings.apiKey, apiKeyMasked: maskKey(settings.apiKey), apiBase: getApiBase(), model: getModel(), effort: normalizeEffort(settings.effort), effortEffective: resolveEffort(getApiBase()) },
     lesson: getSelectedLesson(),
     lastEvent: tailJsonl(STATE + '/watcher.log', 1)[0] || null,
     submissions: tailJsonl(STATE + '/submissions.jsonl', 6).reverse(),

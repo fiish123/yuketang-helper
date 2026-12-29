@@ -29,6 +29,9 @@ const SUBMIT_RETRIES = numEnv('SUBMIT_RETRIES', 2);
 const DANMU = process.env.DANMU !== '0';
 const DANMU_SEND = process.env.DANMU_SEND !== '0';
 const ROLLCALL = process.env.ROLLCALL !== '0';
+// 下课后服务端不会主动断开 WS，只靠 connect/submit 触发的 checkin 会漏判；
+// 因此定期 checkin 兜底（服务端返回 LESSON_END 即停机）。
+const END_CHECK_MS = Math.max(5000, numEnv('END_CHECK_MS', 60000));
 
 const detector = new DanmuDetector({
   windowMs: numEnv('DANMU_WINDOW_MS', 60000),
@@ -307,7 +310,8 @@ function onRollcall(v: any, source: string): void {
     const ev = rollDetector.inspect(v, source);
     if (!ev) return;
     const { raw, ...plain } = ev;
-    fs.appendFileSync(ROLLCALL_FILE, JSON.stringify(plain) + '\n');
+    // 原始帧一并留档，方便事后核对「是否真的是老师端下发的点名」
+    fs.appendFileSync(ROLLCALL_FILE, JSON.stringify({ ...plain, raw }) + '\n');
     if (ev.hit) {
       rollAlertSeq++;
       log({ kind: 'rollcall-hit', title: ev.title, picked: ev.picked, self: ev.selfName });
@@ -445,6 +449,41 @@ function endLesson(reason: string): void {
   log({ kind: 'lesson-ended', lessonId: currentLesson, reason: lessonEndedReason, note: '已停止课堂轮询和自动重连，等待选择新课堂' });
 }
 
+// 定时 checkin 兜底识别下课：WS 保持 open 且没有新题时，原来没有任何地方会再调用 checkin。
+let endCheckBusy = false;
+let endCheckFails = 0;
+async function checkLessonEnd(): Promise<void> {
+  if (endCheckBusy || !currentLesson || lessonEnded) return;
+  if (wsState !== 'open') return;
+  endCheckBusy = true;
+  const lesson = currentLesson;
+  try {
+    const t = await checkin(lesson);
+    if (lessonEnded || lesson !== currentLesson) return;
+    if (t.ended) {
+      endCheckFails = 0;
+      endLesson('poll checkin ' + t.code + ' ' + (t.msg || 'LESSON_END'));
+      return;
+    }
+    if (!t.ok) {
+      // 401/网络抖动不代表下课，只记录，下个周期继续探测
+      endCheckFails++;
+      if (endCheckFails === 1 || endCheckFails % 30 === 0) {
+        log({ kind: 'end-check-fail', status: t.status, code: t.code, msg: String(t.msg || '').slice(0, 120), fails: endCheckFails });
+      }
+      return;
+    }
+    endCheckFails = 0;
+  } catch (e: any) {
+    endCheckFails++;
+    if (endCheckFails === 1 || endCheckFails % 30 === 0) {
+      log({ kind: 'end-check-error', msg: String(e?.message || e).slice(0, 200), fails: endCheckFails });
+    }
+  } finally {
+    endCheckBusy = false;
+  }
+}
+
 async function connectInner(gen: number): Promise<void> {
   if (gen !== generation) return;
   connectStartedAt = Date.now();
@@ -565,5 +604,6 @@ maybeClearHistory();
 setInterval(maybeClearHistory, 500);
 setInterval(maybeSwitchLesson, 3000);
 setInterval(() => hb(false), 15000);
+setInterval(() => { checkLessonEnd(); }, END_CHECK_MS);
 if (!currentLesson) log({ kind: 'no-lesson', note: '等待在 WebUI 选择正在上课的课堂' });
 else connect();
