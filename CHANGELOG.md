@@ -1,5 +1,11 @@
 # 变更日志
 
+## 1.2.1 - 2026-12-29
+
+- 精简 README，保留安装、首次使用、常用命令与环境变量等必要内容。
+- Windows 快速安装改用 winget 安装 Node.js LTS 与 pnpm（`OpenJS.NodeJS.LTS`、`pnpm.pnpm`）。
+- `.env.example` 补充 `DS_API_BASE` 与 `END_CHECK_MS`。
+
 ## 1.2.0 - 2026-12-29
 
 - 设置弹窗优化：高级设置（API 端点 · 模型名 · 推理强度）默认折叠；内容过长时弹窗内部可滚动，不再超出屏幕。
